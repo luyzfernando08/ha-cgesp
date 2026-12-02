@@ -19,6 +19,7 @@ from .cge_alertas import CgeAlertasData
 from .cge_alertas_coordinator import CgeAlertasCoordinator
 from .cge_radar import LeituraRadar
 from .cge_radar_coordinator import CgeRadarCoordinator
+from .cge_rainviewer import CREDITO as CREDITO_RAINVIEWER
 from .const import DATA_RADAR_COORDINATOR, DOMAIN, ESTACOES, ESTACOES_REGIAO, ZONAS
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,8 +57,20 @@ def obter_radar(hass: HomeAssistant) -> CgeRadarCoordinator | None:
     return hass.data.get(DOMAIN, {}).get(DATA_RADAR_COORDINATOR)
 
 
+ATRIBUICAO_RADAR = "Radar: SAISP/FCTH, publicado por cgesp.org"
+
+
 class CgeRadarEntity(CoordinatorEntity[CgeRadarCoordinator]):
-    _attr_attribution = "Radar: SAISP/FCTH, publicado por cgesp.org"
+    # Entidades cuja conta pode usar o radar ampliado: com ele em uso, o
+    # crédito do RainViewer entra na atribuição (pedido nos termos de uso).
+    _usa_radar_ampliado = False
+
+    @property
+    def attribution(self) -> str:
+        leitura = self.coordinator.data
+        if self._usa_radar_ampliado and leitura is not None and leitura.ampliada is not None:
+            return f"{ATRIBUICAO_RADAR}; {CREDITO_RAINVIEWER}"
+        return ATRIBUICAO_RADAR
 
     @property
     def device_info(self) -> DeviceInfo:

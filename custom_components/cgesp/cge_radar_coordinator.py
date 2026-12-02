@@ -8,6 +8,11 @@ não mudou, o servidor responde sem reenviá-la.
 O servidor do radar às vezes responde 502/504 ou manda a imagem cortada. Uma
 falha assim não derruba os sensores: a última leitura continua valendo por até
 TOLERANCIA_FALHAS e a integração tenta de novo em INTERVALO_NOVA_TENTATIVA.
+
+Com a opção "radar ampliado" ligada (padrão), cada atualização também consulta
+o RainViewer (no máximo a cada 4 minutos): a imagem de uma área maior entra em
+`LeituraRadar.ampliada` e o movimento medido nela, em 30 minutos, passa a ser o
+da previsão. Se o RainViewer falhar, a previsão continua só com o CGE.
 """
 from __future__ import annotations
 
@@ -38,6 +43,7 @@ from .cge_radar import (
     ler_radar,
     medir_movimento,
 )
+from .cge_rainviewer import RadarAmpliado
 from .const import DOMAIN, INTERVALO_RADAR, INTERVALO_RADAR_SEM_CHUVA
 
 _LOGGER = logging.getLogger(__name__)
@@ -47,6 +53,11 @@ ISSUE_ID_RADAR = "layout_radar"
 # Por quanto tempo a última leitura continua valendo enquanto o servidor falha.
 TOLERANCIA_FALHAS = timedelta(minutes=20)
 INTERVALO_NOVA_TENTATIVA = timedelta(minutes=1)
+
+# Chuva a menos disso do centro da cidade (na imagem ampliada) mantém o radar
+# a cada 5 minutos: a 60 km/h, ela chega à borda da imagem do CGE em ~1 hora.
+CENTRO_DA_CIDADE = (-23.6, -46.6)
+RAIO_CHUVA_PERTO_KM = 100
 
 
 def _quando(resposta: requests.Response) -> datetime:
@@ -59,9 +70,15 @@ def _quando(resposta: requests.Response) -> datetime:
 
 class CgeRadarCoordinator(DataUpdateCoordinator[LeituraRadar]):
     def __init__(
-        self, hass: HomeAssistant, entry: ConfigEntry, alertas: CgeAlertasCoordinator
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        alertas: CgeAlertasCoordinator,
+        ampliado: bool = True,
     ) -> None:
         self.alertas = alertas
+        # Radar ampliado (RainViewer); None com a opção desligada.
+        self.radar_ampliado: RadarAmpliado | None = RadarAmpliado() if ampliado else None
         self.animacao = AnimacaoRadar()
         self.intervalo_adaptativo = True
         self.motivo_intervalo: str | None = None
@@ -97,7 +114,25 @@ class CgeRadarCoordinator(DataUpdateCoordinator[LeituraRadar]):
         self.animacao.adicionar(leitura)
         leitura.quadro = None  # já está na animação; não precisa ficar na memória
         self._medir_movimento(leitura)
+        self._ampliar(leitura)
         return leitura
+
+    def _ampliar(self, leitura: LeituraRadar) -> None:
+        """Atualiza o radar ampliado e põe a imagem dele na leitura. O
+        movimento medido nele (área grande, 30 minutos) é mais estável que o
+        do CGE (10 minutos, só a cidade): quando há, é o da previsão."""
+        if self.radar_ampliado is None:
+            return
+        agora = dt_util.utcnow()
+        self.radar_ampliado.atualizar(agora)
+        if self.radar_ampliado.erro:
+            _LOGGER.debug("CGE: radar ampliado indisponível: %s", self.radar_ampliado.erro)
+        ampliada = self.radar_ampliado.leitura_valida(agora)
+        leitura.ampliada = ampliada
+        if ampliada is not None and ampliada.movimento is not None:
+            leitura.movimento = ampliada.movimento
+        else:
+            leitura.movimento = leitura.movimento_cge
 
     def _medir_movimento(self, leitura: LeituraRadar) -> None:
         """Compara com a leitura de uns 10 minutos antes (pela hora do radar,
@@ -117,10 +152,11 @@ class CgeRadarCoordinator(DataUpdateCoordinator[LeituraRadar]):
                     leitura.horario - antiga.horario - INTERVALO_MOVIMENTO_IDEAL  # type: ignore[operator]
                 ),
             )
-            leitura.movimento = medir_movimento(referencia, leitura)
+            leitura.movimento_cge = medir_movimento(referencia, leitura)
         elif self.data is not None and self.data.horario == leitura.horario:
             # A mesma imagem publicada de novo: o movimento continua valendo.
-            leitura.movimento = self.data.movimento
+            leitura.movimento_cge = self.data.movimento_cge
+        leitura.movimento = leitura.movimento_cge
         # Guarda só a grade (sem o JPEG) das leituras dos últimos 20 minutos.
         limite = leitura.horario - INTERVALO_MOVIMENTO[1]
         self._historico = [
@@ -128,7 +164,11 @@ class CgeRadarCoordinator(DataUpdateCoordinator[LeituraRadar]):
             for antiga in self._historico
             if antiga.horario is not None and limite <= antiga.horario < leitura.horario
         ]
-        self._historico.append(replace(leitura, imagem=b"", quadro=None, movimento=None))
+        self._historico.append(
+            replace(
+                leitura, imagem=b"", quadro=None, movimento=None, movimento_cge=None, ampliada=None
+            )
+        )
 
     async def _async_update_data(self) -> LeituraRadar:
         try:
@@ -136,6 +176,9 @@ class CgeRadarCoordinator(DataUpdateCoordinator[LeituraRadar]):
         except requests.exceptions.RequestException as err:
             return self._falha_passageira(f"não foi possível baixar o radar: {err}", err)
         if resposta is None:
+            # A imagem do CGE não mudou, mas o RainViewer pode ter quadro novo.
+            if self.data is not None:
+                await self.hass.async_add_executor_job(self._ampliar, self.data)
             self._recuperou()
             self._definir_intervalo(self.data)
             return self.data  # type: ignore[return-value]
@@ -200,6 +243,10 @@ class CgeRadarCoordinator(DataUpdateCoordinator[LeituraRadar]):
             intervalo, motivo = INTERVALO_RADAR, "sem leitura do radar"
         elif leitura.tem_chuva:
             intervalo, motivo = INTERVALO_RADAR, "chuva no radar"
+        elif leitura.ampliada is not None and leitura.ampliada.tem_chuva_perto(
+            *CENTRO_DA_CIDADE, RAIO_CHUVA_PERTO_KM
+        ):
+            intervalo, motivo = INTERVALO_RADAR, "chuva perto da cidade (radar ampliado)"
         elif (self.alertas.update_interval or INTERVALO_COM_CHUVA) <= INTERVALO_COM_CHUVA:
             intervalo, motivo = INTERVALO_RADAR, self.alertas.motivo_intervalo or "previsão de chuva"
         else:

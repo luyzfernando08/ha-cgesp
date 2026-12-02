@@ -46,6 +46,7 @@ class CgeRadarCamera(_CgeRadarCameraBase):
     _attr_name = "Radar de chuva"
     _attr_unique_id = "cgesp_radar"
     _attr_icon = "mdi:radar"
+    _usa_radar_ampliado = True  # o movimento da chuva pode vir do RainViewer
 
     def __init__(self, coordinator: CgeRadarCoordinator) -> None:
         super().__init__(coordinator)
@@ -62,6 +63,7 @@ class CgeRadarCamera(_CgeRadarCameraBase):
             "area_com_chuva_pct": round(leitura.area_com_chuva() * 100, 2),
             "chuva_indo_para": movimento.indo_para if movimento else None,
             "chuva_velocidade_kmh": round(movimento.velocidade_kmh) if movimento else None,
+            "chuva_movimento_fonte": movimento.fonte if movimento else None,
         }
 
     async def async_camera_image(

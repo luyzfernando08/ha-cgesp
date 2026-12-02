@@ -15,6 +15,7 @@ from homeassistant.core import HomeAssistant
 
 from .cge_alertas_coordinator import obter_coordinator_existente
 from .const import CONF_ESTACAO_ID, ESTACOES, ESTACOES_REGIAO
+from .cge_radar import Movimento
 from .entity import obter_radar
 
 
@@ -37,18 +38,40 @@ def _resumo_radar(hass: HomeAssistant) -> dict[str, Any] | None:
         "celulas_com_chuva": sum(1 for n in leitura.celulas if n) if leitura else None,
         "quadros_animacao": len(radar.animacao),
         "horario_do_radar": leitura.horario.isoformat() if leitura and leitura.horario else None,
-        "movimento": (
-            {
-                "vx_celulas_min": round(leitura.movimento.vx, 3),
-                "vy_celulas_min": round(leitura.movimento.vy, 3),
-                "velocidade_kmh": round(leitura.movimento.velocidade_kmh, 1),
-                "indo_para": leitura.movimento.indo_para,
-                "confianca": leitura.movimento.confianca,
-                "intervalo_min": leitura.movimento.minutos,
-            }
-            if leitura and leitura.movimento
-            else None
-        ),
+        "movimento": _resumo_movimento(leitura.movimento if leitura else None),
+        "movimento_cge": _resumo_movimento(leitura.movimento_cge if leitura else None),
+        "radar_ampliado": _resumo_ampliado(radar),
+    }
+
+
+def _resumo_movimento(movimento: Movimento | None) -> dict[str, Any] | None:
+    if movimento is None:
+        return None
+    return {
+        "fonte": movimento.fonte,
+        "vx_celulas_min": round(movimento.vx, 3),
+        "vy_celulas_min": round(movimento.vy, 3),
+        "velocidade_kmh": round(movimento.velocidade_kmh, 1),
+        "indo_para": movimento.indo_para,
+        "confianca": movimento.confianca,
+        "intervalo_min": movimento.minutos,
+    }
+
+
+def _resumo_ampliado(radar) -> dict[str, Any] | None:
+    ampliado = radar.radar_ampliado
+    if ampliado is None:
+        return None  # opção desligada
+    leitura = ampliado.leitura
+    usada = radar.data.ampliada if radar.data else None
+    return {
+        "consultado_em": ampliado.consultado_em.isoformat() if ampliado.consultado_em else None,
+        "erro": ampliado.erro,
+        "blocos_baixados": ampliado.blocos_baixados,
+        "quadro_de": leitura.horario.isoformat() if leitura else None,
+        "area_com_chuva_pct": round(leitura.area_com_chuva() * 100, 2) if leitura else None,
+        "movimento": _resumo_movimento(leitura.movimento if leitura else None),
+        "em_uso_na_previsao": usada is not None,
     }
 
 

@@ -21,6 +21,7 @@ from pytest_homeassistant_custom_component.components.diagnostics import (
 from custom_components.cgesp.const import (
     CONF_ENTIDADES_PROXIMIDADE,
     CONF_INTERVALO_ADAPTATIVO,
+    CONF_RADAR_AMPLIADO,
     CONF_TIPO,
     DATA_RADAR_COORDINATOR,
     DOMAIN,
@@ -28,11 +29,18 @@ from custom_components.cgesp.const import (
     UNIQUE_ID_ALERTAS_CIDADE,
 )
 
-from .conftest import URL_ALAGAMENTOS, URL_PREVISAO, URL_RADAR
+from .conftest import (
+    URL_ALAGAMENTOS,
+    URL_PREVISAO,
+    URL_RADAR,
+    URL_RAINVIEWER,
+    blocos_rainviewer,
+)
 
 PAULISTA = (-23.5614, -46.6559)  # chuva moderada em radar_chuva.jpg
 CONSOLACAO = (-23.5500, -46.6300)  # ~2 km a nordeste dela
 CAMPINAS = (-22.9056, -47.0608)  # fora da imagem
+ITAIM_PAULISTA = (-23.4935, -46.4140)  # perto da borda leste
 
 CHUVA_CASA = "sensor.cgesp_chuva_zone_home"
 CHOVENDO_CASA = "binary_sensor.cgesp_chovendo_zone_home"
@@ -324,11 +332,25 @@ async def test_chuva_que_nao_vem(hass: HomeAssistant, site_cge, freezer) -> None
     await _configurar(hass)
     await _chuva_de_22_11(hass, site_cge, "radar_movimento_1730.jpg", "Sun, 22 Nov 2026 20:37:19 GMT")
 
-    # A chuva passa bem ao sul da Paulista.
+    # A chuva passa bem ao sul da Paulista. Mas, a 32 km/h vindo do oeste, a
+    # chuva que chegaria lá depois de 32 minutos ainda está fora da imagem:
+    # dizer "nenhuma chuva em 60 minutos" seria chute.
+    chega = hass.states.get(CHEGA_CASA)
+    assert chega.state == STATE_UNKNOWN
+    assert chega.attributes["motivo"] == (
+        "a previsão só enxerga os próximos 32 minutos: depois disso, a chuva que "
+        "chegaria ainda está fora da área do radar"
+    )
+    assert chega.attributes["alcance_minutos"] == 32
+    assert chega.attributes["vindo_de"] == "oeste"
+
+    # Na zona leste, com a chuva vindo do oeste, a imagem enxerga a hora toda.
+    _casa(hass, ITAIM_PAULISTA)
+    await hass.async_block_till_done()
     chega = hass.states.get(CHEGA_CASA)
     assert chega.state == STATE_UNKNOWN
     assert chega.attributes["motivo"] == "nenhuma chuva chegando nos próximos 60 minutos"
-    assert chega.attributes["vindo_de"] == "oeste"
+    assert chega.attributes["alcance_minutos"] == 60
 
 
 async def test_imagem_republicada_mantem_o_movimento(
@@ -579,3 +601,106 @@ async def test_horario_do_radar(hass: HomeAssistant, site_cge) -> None:
     # A hora do título (14:45 em São Paulo), não a de publicação.
     assert horario.state == "2026-11-19T17:45:00+00:00"
     assert horario.attributes["publicado_em"] == datetime(2026, 11, 19, 18, 0, tzinfo=UTC)
+
+
+# ------------------------------------------------------------------ radar ampliado
+
+PARELHEIROS = (-23.83, -46.73)  # a chuva vem de fora da imagem do CGE
+
+
+def _chuva_de_2_12(site_cge, freezer, quadros=("0940", "1010")) -> None:
+    """2/12/2026: chuva entrando pelo oeste a ~58 km/h. Imagem do CGE das
+    10:15 (publicada às 10:24) e quadros do RainViewer das 09:40 e 10:10."""
+    freezer.move_to("2026-12-02T13:26:00+00:00")
+    site_cge.paginas[URL_RADAR] = site_cge.fixture("radar_borda_oeste_1015.jpg")
+    site_cge.modificado[URL_RADAR] = "Wed, 02 Dec 2026 13:24:00 GMT"
+    horarios = {"0940": datetime(2026, 12, 2, 12, 40, tzinfo=UTC),
+                "1010": datetime(2026, 12, 2, 13, 10, tzinfo=UTC)}
+    site_cge.rainviewer([(horarios[q], blocos_rainviewer(q)) for q in quadros])
+
+
+async def test_chuva_chegando_de_fora_da_imagem(hass: HomeAssistant, site_cge, freezer) -> None:
+    """Parelheiros às 10:26: com uma imagem só do CGE não há previsão; com o
+    radar ampliado, a chuva que está a oeste chega em ~20 minutos (começou às
+    10:45, pelas imagens seguintes do CGE)."""
+    _chuva_de_2_12(site_cge, freezer)
+    _casa(hass, PARELHEIROS)
+    await _configurar(hass)
+
+    chega = hass.states.get(CHEGA_CASA)
+    assert float(chega.state) == pytest.approx(20, abs=3)
+    assert chega.attributes["confianca"] == "media"
+    assert chega.attributes["fonte_previsao"] == "rainviewer"
+    assert chega.attributes["fonte_movimento"] == "rainviewer"
+    assert chega.attributes["vindo_de"] == "oeste"
+    assert chega.attributes["velocidade_kmh"] == pytest.approx(58, abs=6)
+    assert chega.attributes["alcance_minutos"] == 60
+    assert "RainViewer" in chega.attributes["attribution"]
+
+    radar = hass.states.get("camera.cgesp_radar")
+    assert radar.attributes["chuva_movimento_fonte"] == "rainviewer"
+    assert "RainViewer" in radar.attributes["attribution"]
+    # A intensidade no local continua sendo a do CGE.
+    assert "RainViewer" not in hass.states.get(CHUVA_CASA).attributes["attribution"]
+
+
+async def test_radar_ampliado_desligado(hass: HomeAssistant, site_cge, freezer) -> None:
+    _chuva_de_2_12(site_cge, freezer)
+    _casa(hass, PARELHEIROS)
+    await _configurar(hass, **{CONF_RADAR_AMPLIADO: False})
+
+    chega = hass.states.get(CHEGA_CASA)
+    assert chega.state == STATE_UNKNOWN
+    assert "ainda não medido" in chega.attributes["motivo"]
+    assert "RainViewer" not in chega.attributes["attribution"]
+    assert URL_RAINVIEWER not in site_cge.consultas
+
+
+async def test_rainviewer_fora_do_ar_nao_afeta_o_radar(
+    hass: HomeAssistant, site_cge, freezer
+) -> None:
+    _chuva_de_2_12(site_cge, freezer)
+    site_cge.paginas[URL_RAINVIEWER] = None
+    _casa(hass, PARELHEIROS)
+    await _configurar(hass)
+
+    radar = _radar(hass)
+    assert radar.last_update_success
+    assert radar.radar_ampliado.erro
+    assert hass.states.get(CHUVA_CASA).state == "sem_chuva"
+    assert "ainda não medido" in hass.states.get(CHEGA_CASA).attributes["motivo"]
+
+
+async def test_chuva_perto_da_cidade_mantem_o_radar_a_cada_5_minutos(
+    hass: HomeAssistant, site_cge, freezer
+) -> None:
+    # 19h, sem chuva na imagem do CGE nem na previsão, mas com chuva a oeste
+    # da cidade no RainViewer.
+    freezer.move_to("2026-11-19T22:00:00+00:00")
+    site_cge.paginas[URL_ALAGAMENTOS] = site_cge.fixture("alagamentos_vazio.html")
+    site_cge.paginas[URL_PREVISAO] = site_cge.fixture("previsao_pancadas.html")
+    site_cge.rainviewer(
+        [(datetime(2026, 11, 19, 21, 50, tzinfo=UTC), blocos_rainviewer("1010"))]
+    )
+    await _configurar(hass)
+
+    radar = _radar(hass)
+    assert radar.update_interval == timedelta(minutes=5)
+    assert radar.motivo_intervalo == "chuva perto da cidade (radar ampliado)"
+
+
+async def test_diagnostico_do_radar_ampliado(hass: HomeAssistant, site_cge, freezer) -> None:
+    from custom_components.cgesp.diagnostics import async_get_config_entry_diagnostics
+
+    _chuva_de_2_12(site_cge, freezer)
+    entrada = await _configurar(hass)
+
+    # Direto, sem a API: o login do cliente de teste não aceita o relógio parado.
+    diagnostico = await async_get_config_entry_diagnostics(hass, entrada)
+
+    ampliado = diagnostico["radar"]["radar_ampliado"]
+    assert ampliado["erro"] is None
+    assert ampliado["blocos_baixados"] == 4
+    assert ampliado["em_uso_na_previsao"] is True
+    assert ampliado["movimento"]["fonte"] == "rainviewer"
+    assert diagnostico["radar"]["movimento"]["fonte"] == "rainviewer"

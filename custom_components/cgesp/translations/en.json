@@ -42,13 +42,15 @@
           "geocodificar": "Show flooding spots on the map",
           "entidades_proximidade": "Track rain and flooding at",
           "raio_km": "Radius",
-          "intervalo_adaptativo": "Update less often when no rain is forecast"
+          "intervalo_adaptativo": "Update less often when no rain is forecast",
+          "radar_ampliado": "Extend the forecast with the RainViewer radar"
         },
         "data_description": {
           "geocodificar": "CGE doesn't publish coordinates. With this option, each flooded street is looked up on OpenStreetMap to find its approximate position.",
           "entidades_proximidade": "People, trackers or zones (add zone.home for your home). Each one gets radar rain sensors: whether it's raining there, the intensity and the distance to the nearest rain. With flooding spots on the map turned on, it also gets a sensor with how many flooding spots are within the radius.",
           "raio_km": "Straight-line distance to flooding spots. Their positions are approximate, so start with 2 to 3 km.",
-          "intervalo_adaptativo": "Alerts every 10 minutes and radar every 5 when the CGE forecast shows rain in the next 12 hours, or there is flooding or a region on alert (radar also when it shows rain); otherwise alerts every 30 minutes and radar every 15."
+          "intervalo_adaptativo": "Alerts every 10 minutes and radar every 5 when the CGE forecast shows rain in the next 12 hours, or there is flooding or a region on alert (radar also when it shows rain); otherwise alerts every 30 minutes and radar every 15.",
+          "radar_ampliado": "The CGE radar image only covers the city: near its edges, incoming rain is still outside the image. With this option, the rain arrival and stop forecasts also use a much larger image from RainViewer (rainviewer.com, free for personal use), and measure the rain's direction and speed on it. The intensity at the location still comes from CGE."
         }
       }
     }

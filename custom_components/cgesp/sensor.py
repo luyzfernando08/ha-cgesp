@@ -30,7 +30,15 @@ from .cge_alertas_coordinator import (
     async_obter_coordinator,
 )
 from .cge_extras import pontos_proximos
-from .cge_radar import FORTE, HORIZONTE_PREVISAO, NIVEIS, SEM_CHUVA, ChegadaChuva, FimChuva
+from .cge_radar import (
+    FORTE,
+    HORIZONTE_PREVISAO,
+    NIVEIS,
+    SEM_CHUVA,
+    ChegadaChuva,
+    FimChuva,
+    Movimento,
+)
 from .cge_radar_coordinator import CgeRadarCoordinator
 from .const import (
     CONF_ENTIDADES_PROXIMIDADE,
@@ -492,6 +500,7 @@ class CgeChuvaChegaSensor(EntidadeAcompanhada, CgeRadarEntity, SensorEntity):
     _attr_native_unit_of_measurement = UnitOfTime.MINUTES
     _attr_suggested_display_precision = 0
     _attr_icon = "mdi:weather-pouring"
+    _usa_radar_ampliado = True
 
     def __init__(self, coordinator: CgeRadarCoordinator, entidade: str) -> None:
         super().__init__(coordinator)
@@ -510,12 +519,21 @@ class CgeChuvaChegaSensor(EntidadeAcompanhada, CgeRadarEntity, SensorEntity):
         leitura = self.leitura
         if not leitura.coberto(*posicao):
             return None, "fora da área coberta pela imagem do radar"
-        if not leitura.tem_chuva:
+        if not leitura.tem_chuva_na_regiao:
             return None, "sem chuva na imagem do radar"
         if leitura.movimento is None:
             return None, "movimento da chuva ainda não medido (precisa de duas imagens com chuva)"
-        chegada = leitura.chegada_da_chuva(*posicao, agora=dt_util.utcnow())
+        agora = dt_util.utcnow()
+        chegada = leitura.chegada_da_chuva(*posicao, agora=agora)
         if chegada is None:
+            alcance = leitura.alcance_da_previsao(*posicao, agora=agora)
+            if alcance is not None and alcance < HORIZONTE_PREVISAO:
+                # Perto da borda de onde a chuva vem: "nenhuma chuva" seria
+                # chute. A chuva que chegaria depois ainda está fora da imagem.
+                return None, (
+                    f"a previsão só enxerga os próximos {alcance} minutos: depois disso, "
+                    "a chuva que chegaria ainda está fora da área do radar"
+                )
             return None, f"nenhuma chuva chegando nos próximos {HORIZONTE_PREVISAO} minutos"
         return chegada, None
 
@@ -533,12 +551,28 @@ class CgeChuvaChegaSensor(EntidadeAcompanhada, CgeRadarEntity, SensorEntity):
             "radar_atualizado_em": _atualizado_em(self.leitura),
             "chega_as": dt_util.as_local(chegada.chega_as) if chegada else None,
             "intensidade_maxima": chegada.intensidade_maxima if chegada else None,
-            "vindo_de": movimento.vindo_de if movimento else None,
-            "velocidade_kmh": round(movimento.velocidade_kmh) if movimento else None,
+            "confianca": chegada.confianca if chegada else None,
+            "fonte_previsao": chegada.fonte if chegada else None,
+            "alcance_minutos": self._alcance(),
+            **_atributos_movimento(movimento),
         }
         if motivo:
             atributos["motivo"] = motivo
         return atributos
+
+    def _alcance(self) -> int | None:
+        posicao = self._posicao()
+        if posicao is None:
+            return None
+        return self.leitura.alcance_da_previsao(*posicao, agora=dt_util.utcnow())
+
+
+def _atributos_movimento(movimento: Movimento | None) -> dict[str, Any]:
+    return {
+        "vindo_de": movimento.vindo_de if movimento else None,
+        "velocidade_kmh": round(movimento.velocidade_kmh) if movimento else None,
+        "fonte_movimento": movimento.fonte if movimento else None,
+    }
 
 
 class CgeChuvaParaSensor(EntidadeAcompanhada, CgeRadarEntity, SensorEntity):
@@ -550,6 +584,7 @@ class CgeChuvaParaSensor(EntidadeAcompanhada, CgeRadarEntity, SensorEntity):
     _attr_native_unit_of_measurement = UnitOfTime.MINUTES
     _attr_suggested_display_precision = 0
     _attr_icon = "mdi:weather-partly-rainy"
+    _usa_radar_ampliado = True
 
     def __init__(self, coordinator: CgeRadarCoordinator, entidade: str) -> None:
         super().__init__(coordinator)
@@ -598,8 +633,9 @@ class CgeChuvaParaSensor(EntidadeAcompanhada, CgeRadarEntity, SensorEntity):
             "intensidade_maxima": (
                 fim.intensidade_maxima if fim and fim.nivel_maximo != SEM_CHUVA else None
             ),
-            "vindo_de": movimento.vindo_de if movimento else None,
-            "velocidade_kmh": round(movimento.velocidade_kmh) if movimento else None,
+            "confianca": fim.confianca if fim and fim.minutos is not None else None,
+            "fonte_previsao": fim.fonte if fim else None,
+            **_atributos_movimento(movimento),
         }
         if motivo:
             atributos["motivo"] = motivo

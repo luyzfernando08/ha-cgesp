@@ -8,7 +8,7 @@ Traz para o Home Assistant os dados do [CGE](https://www.cgesp.org/v3/), o Centr
 - **Alagamentos por zona:** um sensor para cada zona (Norte, Sul, Leste, Oeste e Centro) que liga quando há alagamento ativo, com os bairros e as ruas afetadas.
 - **Estado de alerta da sua região:** o mesmo estado que o CGE mostra no mapa da página inicial (Observação, Atenção, Iminência de transbordamento ou Alerta), com o horário da última atualização do mapa.
 - **Alagamentos no mapa (opcional):** cada ponto alagado aparece no cartão de mapa do Home Assistant.
-- **Chuva em casa, agora e daqui a pouco:** para cada pessoa, rastreador ou zona que você escolher, o radar diz se está chovendo no local, com qual intensidade, a que distância está a chuva mais próxima, **em quantos minutos ela deve chegar** e, enquanto chove, **em quantos minutos deve parar**, pelo movimento da chuva entre as últimas imagens.
+- **Chuva em casa, agora e daqui a pouco:** para cada pessoa, rastreador ou zona que você escolher, o radar diz se está chovendo no local, com qual intensidade, a que distância está a chuva mais próxima, **em quantos minutos ela deve chegar** e, enquanto chove, **em quantos minutos deve parar**, pelo movimento da chuva entre as últimas imagens. Para enxergar a chuva que ainda está fora da cidade, a previsão também usa um [radar de área maior](#radar-ampliado-rainviewer).
 - **Alagamentos perto de quem você quiser:** um sensor por pessoa, rastreador ou zona, com quantos alagamentos estão a menos de X km. Ele acompanha a pessoa enquanto ela se move.
 - **Contadores:** alagamentos ativos na cidade e em cada zona, e quantos houve no dia. Eles entram nas estatísticas do HA, então dá para fazer gráficos.
 - **Boletim do CGE:** o texto mais recente publicado pelo CGE, com a tendência para os próximos dias.
@@ -57,7 +57,8 @@ A integração pergunta o que você quer adicionar:
 - **Alertas da cidade:** cria os sensores de alagamento das cinco zonas, os contadores, o boletim e as câmeras. Só precisa adicionar uma vez. Depois, em **Configurar**, você escolhe:
   - **Mostrar os pontos de alagamento no mapa**;
   - **Acompanhar chuva e alagamentos em**: pessoas, rastreadores ou zonas (inclua `zone.home` para a sua casa), e o raio em km para os alagamentos;
-  - **Atualizar com menos frequência quando não há previsão de chuva** (ligada por padrão).
+  - **Atualizar com menos frequência quando não há previsão de chuva** (ligada por padrão);
+  - **Ampliar a previsão com o radar do RainViewer** (ligada por padrão; veja [Radar ampliado](#radar-ampliado-rainviewer)).
 
 Tudo fica agrupado num único dispositivo chamado **CGE - SP**.
 
@@ -273,27 +274,50 @@ O sensor de distância também traz nos atributos a `intensidade` e a `direcao` 
 
 ### Quando a chuva chega
 
-A integração compara a imagem do radar com a de uns 10 minutos antes e mede para onde e a que velocidade a chuva está andando. Depois, "empurra" a chuva atual nessa direção, minuto a minuto, até 60 minutos, e vê quando ela passa pelo local. Se a chuva está indo para outro lado ou vai passar ao lado, o sensor fica *desconhecido*, com o motivo no atributo `motivo`.
+A integração mede para onde e a que velocidade a chuva está andando: no [radar ampliado](#radar-ampliado-rainviewer), comparando imagens com 30 minutos de diferença, ou, sem ele, comparando a imagem do radar do CGE com a de uns 10 minutos antes. Depois, "empurra" a chuva atual nessa direção, minuto a minuto, até 60 minutos, e vê quando ela passa pelo local. Quando a conta sai da imagem do CGE, ela continua no radar ampliado. Se a chuva está indo para outro lado ou vai passar ao lado, o sensor fica *desconhecido*, com o motivo no atributo `motivo`.
 
-O sensor também traz `chega_as` (o horário previsto), `intensidade_maxima` (a chuva mais forte prevista no local na próxima hora), `vindo_de` (oeste, sudoeste…) e `velocidade_kmh`.
+O sensor também traz:
+
+| Atributo | O que é |
+|---|---|
+| `chega_as` | O horário previsto |
+| `intensidade_maxima` | A chuva mais forte prevista no local na próxima hora |
+| `vindo_de`, `velocidade_kmh` | De que lado vem a chuva (oeste, sudoeste…) e a que velocidade |
+| `confianca` | `alta`, `media` ou `baixa` (veja abaixo) |
+| `fonte_previsao` | Onde estava a chuva que vai chegar: `cge` (na imagem do CGE) ou `rainviewer` (fora dela, no radar ampliado) |
+| `fonte_movimento` | Em que imagens o movimento foi medido: `rainviewer` ou `cge` |
+| `alcance_minutos` | Até quantos minutos à frente a previsão enxerga. Menos de 60 quer dizer que a chuva que chegaria depois ainda está fora das imagens |
+
+A **confiança** é `alta` quando a chuva que vai chegar já está na imagem do CGE e o movimento foi bem medido. É o caso de quem está na zona leste com a chuva vindo da zona oeste, por exemplo: a chuva atravessa a cidade inteira dentro da imagem. É `media` quando a chuva ainda está fora da cidade e a conta depende do radar ampliado, que tem menos detalhe e é de outro radar. É `baixa` quando o movimento foi mal medido (a chuva mudou muito de forma entre as imagens).
+
+Quando não há previsão, o `motivo` diz por quê:
+
+| Motivo | Quando |
+|---|---|
+| nenhuma chuva chegando nos próximos 60 minutos | A previsão enxergou a hora toda e não viu chuva vindo |
+| a previsão só enxerga os próximos N minutos… | A chuva que chegaria depois disso ainda está fora das imagens, então não dá para dizer que não vem chuva. Acontece perto das bordas sem o radar ampliado |
+| movimento da chuva ainda não medido… | Logo depois de iniciar, ou quando a chuva acabou de aparecer |
+| sem chuva na imagem do radar | Não há chuva nem na imagem do CGE nem no radar ampliado |
 
 O servidor publica cada imagem do radar de 7 a 15 minutos depois de ela ser feita. A integração lê a hora da imagem no título e desconta esse atraso: os minutos do sensor contam a partir de agora. A câmera `camera.cgesp_radar` mostra a direção e a velocidade da chuva na cidade (`chuva_indo_para` e `chuva_velocidade_kmh`).
 
 Numa chuva de novembro de 2026, conferida contra as imagens seguintes do radar, de cada 10 locais em que a integração previu chuva, 9 tiveram chuva de verdade, e o horário de chegada errou em 3 minutos na metade dos casos e em até 8 minutos em 80% deles. Isso vale para chuva que já existe e está andando, como frentes e linhas de chuva. **Ela não prevê chuva que ainda vai se formar**: muitas pancadas de verão nascem no lugar em poucos minutos, sem aparecer antes no radar. Use como aviso, não como garantia.
 
-Logo depois de o HA iniciar, ou quando a chuva acabou de aparecer no radar, o sensor fica *desconhecido* até haver duas imagens com chuva (uns 5 a 10 minutos).
+Numa chuva de dezembro de 2026, que entrou na capital pelo oeste a uns 58 km/h, a previsão foi conferida contra as imagens seguintes do CGE. Só com a imagem do CGE, a integração previu 41% das chegadas (no começo, com a chuva ainda fora da cidade, só 3%). Com o radar ampliado, previu 77%, com erro médio de 9 minutos no horário. Em Parelheiros, por exemplo, às 10:26 a previsão disse que a chuva chegaria às 10:46, e ela chegou às 10:45. Sem o radar ampliado, não havia previsão nenhuma.
+
+Logo depois de o HA iniciar, ou quando a chuva acabou de aparecer no radar, o sensor fica *desconhecido* até haver duas imagens com chuva (uns 5 a 10 minutos). Com o radar ampliado, isso costuma ser resolvido na primeira atualização, porque o RainViewer guarda as imagens das últimas 2 horas.
 
 ### Quando a chuva para
 
 Enquanto está chovendo no local, `sensor.cgesp_chuva_para_em_…` diz em quantos minutos a chuva deve parar. A conta é a mesma da chegada, ao contrário: a integração empurra a chuva na direção em que ela anda e vê quando o local fica seco por pelo menos 10 minutos seguidos. Um vão curto entre duas manchas de chuva não conta como fim.
 
-O sensor também traz `para_as` (o horário previsto), `intensidade_maxima` (a chuva mais forte prevista no local até parar), `vindo_de` e `velocidade_kmh`. Quando não dá para responder, ele fica *desconhecido*, com o motivo no atributo `motivo`:
+O sensor também traz `para_as` (o horário previsto), `intensidade_maxima` (a chuva mais forte prevista no local até parar), `vindo_de`, `velocidade_kmh`, `confianca`, `fonte_previsao` (`rainviewer` se a conta passou pelo radar ampliado) e `fonte_movimento`. Quando não dá para responder, ele fica *desconhecido*, com o motivo no atributo `motivo`:
 
 | Motivo | Quando |
 |---|---|
 | não está chovendo no local | Não há o que parar. Veja o sensor de chegada |
 | a chuva deve continuar por mais de 60 minutos | Ainda há chuva atrás chegando até o fim da próxima hora |
-| a chuva que vem depois ainda está fora da área do radar | A chuva continua além da borda da imagem, e não dá para ver onde ela acaba. É comum perto das bordas (veja [Área coberta pelo radar](#área-coberta-pelo-radar)) |
+| a chuva que vem depois ainda está fora da área do radar | A chuva continua além da borda da imagem, e não dá para ver onde ela acaba. Com o [radar ampliado](#radar-ampliado-rainviewer), é raro; sem ele, é comum perto das bordas (veja [Área coberta pelo radar](#área-coberta-pelo-radar)) |
 
 O valor 0 quer dizer que, pela conta, a chuva já deve ter passado: a imagem do radar tem uns 10 minutos de atraso, e às vezes a chuva que aparece nela já foi embora.
 
@@ -327,9 +351,22 @@ A imagem é um retângulo de cerca de 54 x 78 km, que vai de Cajamar e Mairipor�
 
 O canto sudeste (a leste de -46,47835 e ao sul de -23,93148) é ocupado pela legenda da imagem e não tem chuva.
 
-**Perto da borda, o aviso chega mais tarde.** A integração só enxerga a chuva que já está dentro da imagem. Se você mora perto de uma borda e a chuva vem justamente desse lado, ela só aparece quando entra na imagem, e sobra pouco tempo até chegar em você. A conta é a distância até a borda dividida pela velocidade da chuva: a 5 km da borda, com a chuva a 30 km/h, o aviso vem no máximo uns 10 minutos antes. Pelo mesmo motivo, a chuva mais próxima (`sensor.cgesp_chuva_mais_proxima_…`) pode estar do lado de fora, sem aparecer na conta. Quando a chuva vem do lado oposto, atravessando a cidade, a borda não atrapalha.
+**Perto da borda, sem o radar ampliado, o aviso chega mais tarde.** Com a opção desligada, a integração só enxerga a chuva que já está dentro da imagem. Se você mora perto de uma borda e a chuva vem justamente desse lado, ela só aparece quando entra na imagem, e sobra pouco tempo até chegar em você. A conta é a distância até a borda dividida pela velocidade da chuva: a 5 km da borda, com a chuva a 30 km/h, o aviso vem no máximo uns 10 minutos antes. Pelo mesmo motivo, a chuva mais próxima (`sensor.cgesp_chuva_mais_proxima_…`) pode estar do lado de fora, sem aparecer na conta. Quando a chuva vem do lado oposto, atravessando a cidade, a borda não atrapalha.
 
-As frentes frias costumam chegar a São Paulo pelo sul e pelo sudoeste. Nesses dias, quem fica perto das bordas sul e oeste (Parelheiros, Embu, Cotia) tende a ter avisos mais curtos do que quem fica no centro ou na zona leste. O atributo `vindo_de` do sensor `chuva_chega_em` mostra de que lado a chuva está vindo.
+As frentes frias costumam chegar a São Paulo pelo sul e pelo sudoeste. Nesses dias, sem o radar ampliado, quem fica perto das bordas sul e oeste (Parelheiros, Embu, Cotia) tende a ter avisos mais curtos do que quem fica no centro ou na zona leste. No sensor `chuva_chega_em`, o atributo `alcance_minutos` mostra até onde a previsão enxerga, e `vindo_de`, de que lado a chuva está vindo.
+
+### Radar ampliado (RainViewer)
+
+Para resolver as bordas, a integração também consulta o [RainViewer](https://www.rainviewer.com/), um serviço que junta os radares meteorológicos do Brasil num mapa só. Ela usa uma imagem de uns 280 x 500 km em volta da capital, do interior até o litoral, para duas coisas:
+
+- **Enxergar além das bordas:** quando a conta da previsão sai da imagem do CGE, ela continua na imagem do RainViewer. A chuva que está a 40 km de Cotia, vindo para a cidade, entra na previsão antes de chegar à borda.
+- **Medir o movimento:** numa área grande e em 30 minutos, a direção e a velocidade ficam mais estáveis do que medidas em 10 minutos só dentro da cidade.
+
+A intensidade no local (`sensor.cgesp_chuva_…`), o "chovendo" e a chuva mais próxima continuam vindo só do radar do CGE, que tem mais detalhe (blocos de ~350 m contra ~1,1 km) e é a referência da cidade. Os dois radares às vezes discordam na intensidade: o RainViewer pode mostrar um núcleo forte onde o CGE mostra chuva fraca. Por isso, quando a chuva prevista vem do RainViewer, a `intensidade_maxima` é uma estimativa e a confiança é no máximo `media`.
+
+O RainViewer é gratuito para uso pessoal e pede o crédito "Weather data by RainViewer", que aparece no atributo `attribution` das entidades que usam os dados dele. O seu Home Assistant consulta `api.rainviewer.com` e `tilecache.rainviewer.com` diretamente. Nada sobre você ou sua localização vai junto: o pedido é o da mesma imagem para todo mundo. Se o RainViewer sair do ar, a previsão volta a usar só o CGE, sem erro.
+
+Para desligar, vá em **Configurar** e desmarque **Ampliar a previsão com o radar do RainViewer**.
 
 ## Alagamentos perto de pessoas e lugares
 
@@ -596,6 +633,8 @@ A previsão é a mesma da página de [previsão estendida](https://www.cgesp.org
 
 O radar é consultado **a cada 5 minutos** quando mostra chuva ou quando os alertas estão no intervalo curto, e **a cada 15 minutos** no resto do tempo. Com a opção desligada, é sempre a cada 5 minutos. Cada imagem tem cerca de 700 KB: dá perto de 70 MB por dia sem chuva e até 200 MB num dia inteiro de chuva. Se a imagem não mudou desde a última consulta, o servidor não a envia de novo.
 
+Com o [radar ampliado](#radar-ampliado-rainviewer), cada consulta do radar também pede ao RainViewer a lista de imagens (no máximo a cada 4 minutos) e, quando há imagem nova (a cada 10 minutos), dois blocos de 5 a 40 KB: menos de 10 MB por dia. Chuva a menos de 100 km da cidade no RainViewer também mantém o radar a cada 5 minutos, porque ela pode chegar em menos de uma hora.
+
 As entidades de clima das estações seguem como antes, atualizadas mais ou menos a cada hora.
 
 ## Se o site do CGE sair do ar ou mudar
@@ -605,6 +644,7 @@ A integração depende do site do CGE, que não tem uma API oficial. Por isso el
 - **Site fora do ar:** os sensores ficam *indisponíveis* e voltam sozinhos quando o site normalizar.
 - **Só uma parte falhou:** a página de alagamentos, o mapa e o radar são lidos separadamente. Se um deles falhar, os sensores dos outros continuam funcionando.
 - **Falhas rápidas do radar:** o servidor do radar às vezes responde com erro (502, 504) ou manda a imagem pela metade. Nesses casos, os sensores de chuva continuam com a última imagem boa e a integração tenta de novo a cada minuto, sem registrar erro no log. Se a falha durar mais de 20 minutos, eles ficam *indisponíveis*. O horário da imagem usada fica no atributo `radar_atualizado_em`.
+- **RainViewer fora do ar:** a previsão de chegada e de fim da chuva continua só com o radar do CGE, sem erro no log. O diagnóstico mostra o erro em `radar_ampliado`.
 - **O CGE mudou a página:** se a integração não conseguir mais ler os alagamentos, os sensores de zona ficam *indisponíveis*. Eles não passam a dizer "sem alagamento". Também aparece um aviso em **Configurações → Reparos** explicando o que aconteceu. Esse aviso some sozinho quando a leitura volta a funcionar.
 
 Se o aviso de Reparos não sumir, veja se há uma versão nova no Marketplace (ou no HACS, em versões antigas do HA) ou [abra uma issue](https://github.com/luyzfernando08/ha-cgesp/issues). Ajuda muito anexar o diagnóstico: em **Configurações → Dispositivos e serviços → CGE - SP**, abra o menu (⋮) da entrada **Alertas da cidade** e clique em **Baixar diagnóstico**. O arquivo traz o que a integração leu do site na última atualização. A localização de pessoas e zonas não vai junto.
@@ -614,5 +654,7 @@ Se o aviso de Reparos não sumir, veja se há uma versão nova no Marketplace (o
 Todos os dados são do [CGE - Centro de Gerenciamento de Emergências Climáticas](https://www.cgesp.org/v3/) da Prefeitura de São Paulo. Esta integração não tem vínculo oficial com o CGE nem com a Prefeitura.
 
 A imagem do radar é do [SAISP](https://www.saisp.br/), operado pela [FCTH](https://www.fcth.br/), e é publicada pelo CGE.
+
+O radar ampliado usa dados do [RainViewer](https://www.rainviewer.com/) (Weather data by RainViewer).
 
 A localização dos pontos no mapa usa o [Nominatim](https://nominatim.org/), com dados © [colaboradores do OpenStreetMap](https://www.openstreetmap.org/copyright).

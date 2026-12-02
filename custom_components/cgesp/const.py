@@ -18,6 +18,7 @@ CONF_ENTIDADES_PROXIMIDADE = "entidades_proximidade"  # person/device_tracker/zo
 CONF_RAIO_KM = "raio_km"
 RAIO_KM_PADRAO = 2.0
 CONF_INTERVALO_ADAPTATIVO = "intervalo_adaptativo"  # 30 min quando não há chuva prevista
+CONF_RADAR_AMPLIADO = "radar_ampliado"  # RainViewer além das bordas da imagem do CGE
 
 EVENTO_ALAGAMENTO_NOVO = "cgesp_alagamento_novo"
 EVENTO_ALAGAMENTO_ENCERRADO = "cgesp_alagamento_encerrado"

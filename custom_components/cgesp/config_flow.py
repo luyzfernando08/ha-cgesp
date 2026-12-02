@@ -19,6 +19,7 @@ from .const import (
     CONF_ESTACAO_ID,
     CONF_GEOCODIFICAR,
     CONF_INTERVALO_ADAPTATIVO,
+    CONF_RADAR_AMPLIADO,
     CONF_RAIO_KM,
     CONF_TIPO,
     DOMAIN,
@@ -162,6 +163,10 @@ def _schema_opcoes_alertas(opcoes: dict[str, Any]) -> vol.Schema:
             vol.Optional(
                 CONF_INTERVALO_ADAPTATIVO,
                 default=bool(opcoes.get(CONF_INTERVALO_ADAPTATIVO, True)),
+            ): bool,
+            vol.Optional(
+                CONF_RADAR_AMPLIADO,
+                default=bool(opcoes.get(CONF_RADAR_AMPLIADO, True)),
             ): bool,
         }
     )

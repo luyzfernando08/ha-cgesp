@@ -14,6 +14,7 @@ from .cge_radar_coordinator import CgeRadarCoordinator, remover_reparo_radar
 from .const import (
     CONF_GEOCODIFICAR,
     CONF_INTERVALO_ADAPTATIVO,
+    CONF_RADAR_AMPLIADO,
     CONF_TIPO,
     DATA_RADAR_COORDINATOR,
     DOMAIN,
@@ -52,7 +53,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         coordinator.definir_intervalo_adaptativo(adaptativo)
         # Radar: pertence a esta entrada. Uma falha aqui não impede o resto.
-        radar = CgeRadarCoordinator(hass, entry, coordinator)
+        radar = CgeRadarCoordinator(
+            hass, entry, coordinator, bool(entry.options.get(CONF_RADAR_AMPLIADO, True))
+        )
         radar.definir_intervalo_adaptativo(adaptativo)
         await radar.async_refresh()
         hass.data[DOMAIN][DATA_RADAR_COORDINATOR] = radar

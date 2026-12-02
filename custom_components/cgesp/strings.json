@@ -42,13 +42,15 @@
           "geocodificar": "Mostrar os pontos de alagamento no mapa",
           "entidades_proximidade": "Acompanhar chuva e alagamentos em",
           "raio_km": "Raio",
-          "intervalo_adaptativo": "Atualizar com menos frequência quando não há previsão de chuva"
+          "intervalo_adaptativo": "Atualizar com menos frequência quando não há previsão de chuva",
+          "radar_ampliado": "Ampliar a previsão com o radar do RainViewer"
         },
         "data_description": {
           "geocodificar": "O CGE não informa coordenadas. Com esta opção, o nome de cada rua alagada é consultado no OpenStreetMap para descobrir a posição aproximada.",
           "entidades_proximidade": "Pessoas, rastreadores ou zonas (inclua zone.home para a sua casa). Cada um ganha sensores de chuva pelo radar: se está chovendo no local, a intensidade e a distância até a chuva mais próxima. Com os pontos no mapa ligados, ganha também um sensor com quantos alagamentos estão dentro do raio.",
           "raio_km": "Distância em linha reta até os alagamentos. As posições deles são aproximadas, então comece com 2 a 3 km.",
-          "intervalo_adaptativo": "Alertas a cada 10 minutos e radar a cada 5 quando a previsão do CGE indica chuva nas próximas 12 horas, há alagamento ou região em atenção (o radar também quando mostra chuva); no resto do tempo, alertas a cada 30 minutos e radar a cada 15."
+          "intervalo_adaptativo": "Alertas a cada 10 minutos e radar a cada 5 quando a previsão do CGE indica chuva nas próximas 12 horas, há alagamento ou região em atenção (o radar também quando mostra chuva); no resto do tempo, alertas a cada 30 minutos e radar a cada 15.",
+          "radar_ampliado": "A imagem do radar do CGE cobre só a capital: perto das bordas, a chuva que vai chegar ainda está do lado de fora. Com esta opção, a previsão de quando a chuva chega ou para também usa a imagem de uma área bem maior, do RainViewer (rainviewer.com, serviço gratuito para uso pessoal), e mede nela a direção e a velocidade da chuva. A intensidade no local continua vindo do CGE."
         }
       }
     }

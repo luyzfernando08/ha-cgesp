@@ -12,8 +12,11 @@ Há dois tipos de teste:
   verdade, com `pytest-homeassistant-custom-component`
   (requirements_test_ha.txt). Sem esse plugin, são pulados.
 """
+import io
+import json
 import sys
 import types
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -68,6 +71,27 @@ URL_ESTACAO = "https://www.cgesp.org/v3/estacao.jsp"
 URL_RADAR = "https://www.saisp.br/cgesp/radarIntens.jpg"
 MODIFICADO_EM = "Wed, 18 Nov 2026 16:49:09 GMT"
 
+URL_RAINVIEWER = "https://api.rainviewer.com/public/weather-maps.json"
+HOST_RAINVIEWER = "https://tilecache.rainviewer.com"
+LINHAS_RAINVIEWER = (72, 73)  # blocos do zoom 7 (coluna 47) em volta da capital
+
+
+def bloco_rainviewer_vazio() -> bytes:
+    """Bloco de 512 px sem chuva (transparente)."""
+    from PIL import Image
+
+    saida = io.BytesIO()
+    Image.new("RGBA", (512, 512), (0, 0, 0, 0)).save(saida, format="PNG")
+    return saida.getvalue()
+
+
+def blocos_rainviewer(nome: str) -> dict[int, bytes]:
+    """Blocos reais de 2/12/2026 (rainviewer_<nome>_<linha>.png)."""
+    return {
+        linha: (FIXTURES / f"rainviewer_{nome}_{linha}.png").read_bytes()
+        for linha in LINHAS_RAINVIEWER
+    }
+
 
 class SiteCge:
     """Site do CGE simulado: cada URL devolve o conteúdo de uma fixture.
@@ -93,6 +117,28 @@ class SiteCge:
         }
         self.modificado: dict[str, str] = {}
         self.consultas: list[str] = []
+        # RainViewer: por padrão, quadros antigos e sem chuva (não entram na
+        # previsão). Os testes do radar ampliado trocam com `rainviewer()`.
+        vazio = bloco_rainviewer_vazio()
+        self.rainviewer(
+            [
+                (datetime(2026, 1, 1, 12, 0, tzinfo=UTC), {72: vazio, 73: vazio}),
+                (datetime(2026, 1, 1, 12, 30, tzinfo=UTC), {72: vazio, 73: vazio}),
+            ]
+        )
+
+    def rainviewer(self, quadros: list[tuple[datetime, dict[int, bytes]]]) -> None:
+        """Lista de quadros do RainViewer: (horário, {linha do bloco: PNG})."""
+        lista = []
+        for horario, blocos in quadros:
+            caminho = f"/v2/radar/{int(horario.timestamp()):x}"
+            lista.append({"time": int(horario.timestamp()), "path": caminho})
+            for linha, conteudo in blocos.items():
+                url = f"{HOST_RAINVIEWER}{caminho}/512/7/47/{linha}/2/0_0.png"
+                self.paginas[url] = conteudo
+        self.paginas[URL_RAINVIEWER] = json.dumps(
+            {"version": "2.0", "host": HOST_RAINVIEWER, "radar": {"past": lista, "nowcast": []}}
+        ).encode()
 
     @staticmethod
     def fixture(nome: str) -> bytes:

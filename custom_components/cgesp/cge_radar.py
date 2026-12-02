@@ -10,6 +10,11 @@ moderada, forte e muito forte). Daqui saem:
   chegar a um ponto;
 - a animação da última hora (GIF).
 
+A imagem cobre só a capital (~54 x 78 km). Perto das bordas, a chuva que
+vai chegar ainda está do lado de fora; com uma imagem ampliada
+(`cge_rainviewer.LeituraAmpliada`, em `LeituraRadar.ampliada`), a previsão
+continua procurando nela quando sai da imagem do CGE.
+
 A posição dos eixos foi medida na imagem. Se o layout mudar, `ler_radar`
 levanta `RadarLayoutError` em vez de devolver valores errados.
 """
@@ -22,9 +27,13 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageChops, ImageFilter, ImageStat
+
+if TYPE_CHECKING:
+    from .cge_rainviewer import LeituraAmpliada
 
 URL_RADAR = "https://www.saisp.br/cgesp/radarIntens.jpg"
 
@@ -96,7 +105,17 @@ _FATOR_GROSSO = 3  # a busca começa numa grade 3x mais grossa
 HORIZONTE_PREVISAO = 60  # minutos
 # Minutos seguidos sem chuva para a chuva contar como parada.
 SECO_MINIMO = 10
-_CONFIANCA_MINIMA = 0.5
+CONFIANCA_MINIMA = 0.5  # correlação mínima para aceitar o movimento medido
+
+# De onde veio a chuva usada numa previsão (ou o movimento).
+FONTE_CGE = "cge"
+FONTE_RAINVIEWER = "rainviewer"
+# A imagem ampliada só vale se for de perto da hora da imagem do CGE.
+DEFASAGEM_MAXIMA_AMPLIADA = timedelta(minutes=30)
+# Confiança da previsão: "alta" com a chuva vista na imagem do CGE e o
+# movimento bem medido; "baixa" com o movimento mal medido.
+CONFIANCA_ALTA = 0.7
+CONFIANCA_BAIXA = 0.6
 
 # Animação.
 JANELA_ANIMACAO = timedelta(hours=1)
@@ -135,6 +154,7 @@ class Movimento:
     vy: float
     confianca: float  # correlação entre as duas imagens (0 a 1)
     minutos: float  # intervalo entre as imagens usadas
+    fonte: str = FONTE_CGE  # imagens em que foi medido
 
     @property
     def velocidade_kmh(self) -> float:
@@ -154,16 +174,32 @@ class Movimento:
         return _direcao(-self.vx * KM_CELULA_X, self.vy * KM_CELULA_Y)
 
 
+def confianca_da_previsao(fonte: str, movimento: Movimento) -> str:
+    """"alta", "media" ou "baixa". A chuva vista na imagem do CGE, que tem
+    mais detalhe, com o movimento bem medido, é a previsão mais segura; a que
+    depende da imagem ampliada (mais grossa e de outro radar) é média."""
+    if movimento.confianca < CONFIANCA_BAIXA:
+        return "baixa"
+    if fonte == FONTE_CGE and movimento.confianca >= CONFIANCA_ALTA:
+        return "alta"
+    return "media"
+
+
 @dataclass(frozen=True)
 class ChegadaChuva:
     minutos: int  # a partir de agora; 0 = já deve estar chovendo no ponto
     nivel_maximo: int  # a mais forte prevista no ponto dentro do horizonte
     movimento: Movimento
     chega_as: datetime
+    fonte: str = FONTE_CGE  # imagem em que está a chuva que vai chegar
 
     @property
     def intensidade_maxima(self) -> str:
         return NIVEIS[self.nivel_maximo]
+
+    @property
+    def confianca(self) -> str:
+        return confianca_da_previsao(self.fonte, self.movimento)
 
 
 @dataclass(frozen=True)
@@ -175,10 +211,15 @@ class FimChuva:
     movimento: Movimento
     para_as: datetime | None
     chuva_de_fora: bool = False
+    fonte: str = FONTE_CGE  # FONTE_RAINVIEWER se a conta usou a imagem ampliada
 
     @property
     def intensidade_maxima(self) -> str:
         return NIVEIS[self.nivel_maximo]
+
+    @property
+    def confianca(self) -> str:
+        return confianca_da_previsao(self.fonte, self.movimento)
 
 
 @dataclass
@@ -192,8 +233,12 @@ class LeituraRadar:
     quadro: Image.Image | None = field(default=None, repr=False)  # para a animação
     # Hora do radar (lida no título); None se não deu para ler.
     horario: datetime | None = None
-    # Deslocamento da chuva medido contra uma imagem anterior.
+    # Deslocamento da chuva usado na previsão: o da imagem ampliada, quando
+    # há, ou o medido contra uma imagem anterior do CGE (`movimento_cge`).
     movimento: Movimento | None = None
+    movimento_cge: Movimento | None = None
+    # Imagem de uma área maior (outro radar), para enxergar além das bordas.
+    ampliada: LeituraAmpliada | None = None
 
     # ------------------------------------------------ consultas
 
@@ -216,7 +261,7 @@ class LeituraRadar:
         coluna, linha = celula
         return self.celulas[linha * self.colunas + coluna]
 
-    def _centro(self, coluna: int, linha: int) -> tuple[float, float]:
+    def _centro(self, coluna: float, linha: float) -> tuple[float, float]:
         x = _AREA[0] + (coluna + 0.5) * CELULA
         y = _AREA[1] + (linha + 0.5) * CELULA
         return _LAT0 - (y - _Y0) / _PX_LAT, _LON0 + (x - _X0) / _PX_LON
@@ -246,6 +291,63 @@ class LeituraRadar:
         km, nivel, dx, dy = melhor
         return ChuvaProxima(km, nivel, _direcao(dx, dy))
 
+    @property
+    def tem_chuva_na_regiao(self) -> bool:
+        """Chuva na imagem do CGE ou na ampliada."""
+        ampliada = self._ampliada_valida()
+        return self.tem_chuva or (ampliada is not None and ampliada.tem_chuva)
+
+    def _ampliada_valida(self) -> LeituraAmpliada | None:
+        ampliada = self.ampliada
+        if ampliada is None or self.horario is None:
+            return None
+        if abs(self.horario - ampliada.horario) > DEFASAGEM_MAXIMA_AMPLIADA:
+            return None
+        return ampliada
+
+    def _preparar_previsao(
+        self, latitude: float, longitude: float, agora: datetime | None
+    ) -> tuple[int, int, Movimento, int] | None:
+        """(coluna, linha, movimento, atraso em minutos), ou None sem
+        movimento medido ou fora da imagem."""
+        celula = self._celula(latitude, longitude)
+        movimento = self.movimento
+        if celula is None or movimento is None or self.horario is None:
+            return None
+        atraso = 0
+        if agora is not None:
+            atraso = max(0, round((agora - self.horario).total_seconds() / 60))
+        return celula[0], celula[1], movimento, atraso
+
+    def _nivel_vindo(
+        self,
+        coluna: int,
+        linha: int,
+        movimento: Movimento,
+        minuto: int,
+        ampliada: LeituraAmpliada | None,
+    ) -> tuple[int | None, str | None]:
+        """A chuva que estará na célula `minuto` minutos depois da imagem: a
+        que está nela em célula - velocidade * minuto. Se esse lugar fica
+        fora da imagem do CGE, procura na ampliada, que tem outro horário: lá
+        a chuva andou mais (ou menos) o tempo entre as duas. (nível, fonte),
+        ou (None, None) fora das duas imagens."""
+        nivel = self._nivel_celula(
+            round(coluna - movimento.vx * minuto), round(linha - movimento.vy * minuto)
+        )
+        if nivel is not None:
+            return nivel, FONTE_CGE
+        if ampliada is None or self.horario is None:
+            return None, None
+        tempo = minuto + (self.horario - ampliada.horario).total_seconds() / 60
+        latitude, longitude = self._centro(
+            coluna - movimento.vx * tempo, linha - movimento.vy * tempo
+        )
+        nivel = ampliada.nivel_em(latitude, longitude)
+        if nivel is None:
+            return None, None
+        return nivel, FONTE_RAINVIEWER
+
     def chegada_da_chuva(
         self,
         latitude: float,
@@ -257,34 +359,58 @@ class LeituraRadar:
         empurrando a chuva da imagem com a velocidade medida. A imagem é de
         `horario`, uns 10 minutos antes de `agora` (o servidor demora para
         publicar), então a conta começa nesse atraso. None sem movimento
-        medido, fora da imagem ou se nenhuma chuva chega dentro do horizonte."""
-        celula = self._celula(latitude, longitude)
-        movimento = self.movimento
-        if celula is None or movimento is None or self.horario is None:
+        medido, fora da imagem ou se nenhuma chuva chega dentro do horizonte
+        (ou dentro do que as imagens enxergam: veja `alcance_da_previsao`)."""
+        preparo = self._preparar_previsao(latitude, longitude, agora)
+        if preparo is None:
             return None
-        atraso = 0
-        if agora is not None:
-            atraso = max(0, round((agora - self.horario).total_seconds() / 60))
-        coluna, linha = celula
+        coluna, linha, movimento, atraso = preparo
+        ampliada = self._ampliada_valida()
         chegada: int | None = None
+        fonte = FONTE_CGE
         maximo = SEM_CHUVA
         for minuto in range(atraso, atraso + horizonte + 1):
-            # A chuva que estará no ponto `minuto` minutos depois da imagem é
-            # a que está nela em ponto - velocidade * minuto.
-            nivel = self._nivel_celula(
-                round(coluna - movimento.vx * minuto), round(linha - movimento.vy * minuto)
-            )
+            nivel, origem = self._nivel_vindo(coluna, linha, movimento, minuto, ampliada)
             if nivel is None:
-                break  # veio de fora da imagem: não dá para saber
+                break  # veio de fora das imagens: não dá para saber
             if nivel:
                 if chegada is None:
                     chegada = minuto
+                    fonte = origem or FONTE_CGE
                 maximo = max(maximo, nivel)
         if chegada is None:
             return None
         return ChegadaChuva(
-            chegada - atraso, maximo, movimento, self.horario + timedelta(minutes=chegada)
+            chegada - atraso,
+            maximo,
+            movimento,
+            self.horario + timedelta(minutes=chegada),  # type: ignore[operator]
+            fonte,
         )
+
+    def alcance_da_previsao(
+        self,
+        latitude: float,
+        longitude: float,
+        agora: datetime | None = None,
+        horizonte: int = HORIZONTE_PREVISAO,
+    ) -> int | None:
+        """Até quantos minutos a partir de `agora` a previsão enxerga: a
+        chuva que chegaria ao ponto depois disso ainda está fora das imagens.
+        `horizonte` quando enxerga tudo; None sem movimento ou fora da imagem.
+
+        Perto da borda de onde a chuva vem, o alcance é curto: "nenhuma chuva
+        chegando" só vale até ele."""
+        preparo = self._preparar_previsao(latitude, longitude, agora)
+        if preparo is None:
+            return None
+        coluna, linha, movimento, atraso = preparo
+        ampliada = self._ampliada_valida()
+        for minuto in range(atraso, atraso + horizonte + 1):
+            nivel, _ = self._nivel_vindo(coluna, linha, movimento, minuto, ampliada)
+            if nivel is None:
+                return max(0, minuto - 1 - atraso)
+        return horizonte
 
     def fim_da_chuva(
         self,
@@ -298,25 +424,23 @@ class LeituraRadar:
         seco seguido de pelo menos `SECO_MINIMO` minutos sem chuva (um vão
         entre duas manchas não conta). None sem movimento medido ou fora da
         imagem."""
-        celula = self._celula(latitude, longitude)
-        movimento = self.movimento
-        if celula is None or movimento is None or self.horario is None:
+        preparo = self._preparar_previsao(latitude, longitude, agora)
+        if preparo is None:
             return None
-        atraso = 0
-        if agora is not None:
-            atraso = max(0, round((agora - self.horario).total_seconds() / 60))
-        coluna, linha = celula
+        coluna, linha, movimento, atraso = preparo
+        ampliada = self._ampliada_valida()
+        fonte = FONTE_CGE
         maximo = SEM_CHUVA
         seco_desde: int | None = None
         for minuto in range(atraso, atraso + horizonte + SECO_MINIMO + 1):
-            nivel = self._nivel_celula(
-                round(coluna - movimento.vx * minuto), round(linha - movimento.vy * minuto)
-            )
+            nivel, origem = self._nivel_vindo(coluna, linha, movimento, minuto, ampliada)
+            if origem == FONTE_RAINVIEWER:
+                fonte = FONTE_RAINVIEWER
             if nivel is None:
-                # A chuva que vem depois ainda está fora da imagem.
+                # A chuva que vem depois ainda está fora das imagens.
                 if seco_desde is not None:
                     break  # já tinha parado; o resto é incerto, mas ficou seco
-                return FimChuva(None, maximo, movimento, None, chuva_de_fora=True)
+                return FimChuva(None, maximo, movimento, None, chuva_de_fora=True, fonte=fonte)
             if nivel:
                 seco_desde = None
                 if minuto - atraso <= horizonte:
@@ -329,9 +453,13 @@ class LeituraRadar:
             if minuto - seco_desde >= SECO_MINIMO:
                 break
         if seco_desde is None:
-            return FimChuva(None, maximo, movimento, None)
+            return FimChuva(None, maximo, movimento, None, fonte=fonte)
         return FimChuva(
-            seco_desde - atraso, maximo, movimento, self.horario + timedelta(minutes=seco_desde)
+            seco_desde - atraso,
+            maximo,
+            movimento,
+            self.horario + timedelta(minutes=seco_desde),  # type: ignore[operator]
+            fonte=fonte,
         )
 
     def _nivel_celula(self, coluna: int, linha: int) -> int | None:
@@ -608,11 +736,11 @@ def ler_radar(conteudo: bytes, obtida_em: datetime) -> LeituraRadar:
 # --------------------------------------------------------------------------- #
 
 
-def _grade(leitura: LeituraRadar) -> Image.Image:
+def grade_para_correlacao(celulas: bytes, colunas: int, linhas: int) -> Image.Image:
     """As células como imagem em tons de cinza (mais forte = mais claro), um
     pouco borrada para a correlação variar suavemente."""
-    valores = bytes(nivel * 60 for nivel in leitura.celulas)
-    grade = Image.frombytes("L", (leitura.colunas, leitura.linhas), valores)
+    valores = bytes(nivel * 60 for nivel in celulas)
+    grade = Image.frombytes("L", (colunas, linhas), valores)
     return grade.filter(ImageFilter.BoxBlur(2))
 
 
@@ -656,14 +784,29 @@ def medir_movimento(anterior: LeituraRadar, atual: LeituraRadar) -> Movimento | 
     alcance = math.ceil(
         _VELOCIDADE_MAXIMA_KMH / 60 * minutos / min(KM_CELULA_X, KM_CELULA_Y)
     )
-    a, b = _grade(anterior), _grade(atual)
-    margem = 10
-    janela = (margem, margem, atual.colunas - margem, atual.linhas - margem)
+    resultado = deslocamento_por_correlacao(
+        grade_para_correlacao(anterior.celulas, anterior.colunas, anterior.linhas),
+        grade_para_correlacao(atual.celulas, atual.colunas, atual.linhas),
+        alcance,
+        margem=10,
+    )
+    if resultado is None or resultado[0] < CONFIANCA_MINIMA:
+        return None
+    correlacao, dx, dy = resultado
+    return Movimento(dx / minutos, dy / minutos, round(correlacao, 3), minutos)
 
-    # Primeiro numa grade 3x mais grossa, depois refina em volta.
+
+def deslocamento_por_correlacao(
+    anterior: Image.Image, atual: Image.Image, alcance: int, margem: int
+) -> tuple[float, int, int] | None:
+    """(correlação, dx, dy): o deslocamento, em células e até `alcance`, que
+    mais aproxima `anterior` de `atual`, comparando o miolo de `atual` (sem
+    `margem` células de cada lado). Primeiro numa grade 3x mais grossa,
+    depois refina em volta."""
+    janela = (margem, margem, atual.width - margem, atual.height - margem)
     f = _FATOR_GROSSO
-    grossa_a = a.resize((a.width // f, a.height // f), Image.Resampling.BOX)
-    grossa_b = b.resize((b.width // f, b.height // f), Image.Resampling.BOX)
+    grossa_a = anterior.resize((anterior.width // f, anterior.height // f), Image.Resampling.BOX)
+    grossa_b = atual.resize((atual.width // f, atual.height // f), Image.Resampling.BOX)
     r = alcance // f + 1
     grosso = _correlacao_maxima(
         grossa_a,
@@ -674,13 +817,12 @@ def medir_movimento(anterior: LeituraRadar, atual: LeituraRadar) -> Movimento | 
     if grosso is None:
         return None
     cx, cy = grosso[1] * f, grosso[2] * f
-    fino = _correlacao_maxima(
-        a, b, janela, [(cx + dx, cy + dy) for dy in range(-f, f + 1) for dx in range(-f, f + 1)]
+    return _correlacao_maxima(
+        anterior,
+        atual,
+        janela,
+        [(cx + dx, cy + dy) for dy in range(-f, f + 1) for dx in range(-f, f + 1)],
     )
-    if fino is None or fino[0] < _CONFIANCA_MINIMA:
-        return None
-    correlacao, dx, dy = fino
-    return Movimento(dx / minutos, dy / minutos, round(correlacao, 3), minutos)
 
 
 # --------------------------------------------------------------------------- #
